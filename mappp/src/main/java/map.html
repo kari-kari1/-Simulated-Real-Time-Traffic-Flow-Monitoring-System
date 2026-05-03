@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>实时车流监测地图</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body { margin: 0; width: 100%; height: 100%; }
+        body {
+            font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+            color: #172033;
+            background: #eef3f8;
+        }
+        header {
+            height: 64px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 28px;
+            background: #102033;
+            color: #fff;
+        }
+        h1 { margin: 0; font-size: 22px; }
+        .status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+        .dot { width: 10px; height: 10px; border-radius: 50%; background: #f7b731; }
+        .dot.ok { background: #20bf6b; }
+        .dot.error { background: #eb3b5a; }
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 408px;
+            height: calc(100vh - 64px);
+        }
+        #map {
+            width: 100%;
+            height: 100%;
+            min-height: 520px;
+            background: #dfe8f1;
+        }
+        .emoji-marker {
+            width: 34px;
+            height: 34px;
+            line-height: 34px;
+            text-align: center;
+            font-size: 28px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, .92);
+            box-shadow: 0 3px 12px rgba(10, 31, 51, .28);
+            cursor: pointer;
+            transform: translate(-17px, -17px);
+            user-select: none;
+        }
+        .emoji-marker.overspeed {
+            outline: 3px solid rgba(235, 59, 90, .85);
+        }
+        aside {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            padding: 18px;
+            background: #fff;
+            border-left: 1px solid #dde6ef;
+            overflow-y: auto;
+        }
+        .summary {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+        .metric {
+            padding: 12px;
+            border: 1px solid #e1e8f0;
+            border-radius: 8px;
+            background: #f8fafc;
+        }
+        .metric span { color: #617186; font-size: 13px; }
+        .metric strong { display: block; margin-top: 4px; font-size: 22px; }
+        .control { display: grid; gap: 6px; }
+        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        label { font-size: 13px; color: #526173; }
+        input, select, button {
+            width: 100%;
+            height: 38px;
+            border: 1px solid #cfd9e5;
+            border-radius: 6px;
+            padding: 0 10px;
+            font: inherit;
+        }
+        button { cursor: pointer; background: #246bfe; color: #fff; border-color: #246bfe; }
+        button.secondary { background: #f4f7fb; color: #223247; border-color: #cfd9e5; }
+        .hint {
+            display: none;
+            padding: 10px;
+            border-radius: 8px;
+            background: #fff7e6;
+            color: #7a4b00;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        #carList { display: grid; gap: 8px; }
+        .car-item {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 8px;
+            align-items: center;
+            padding: 10px;
+            border: 1px solid #e1e8f0;
+            border-radius: 8px;
+            background: #fbfdff;
+        }
+        .car-item span {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: 600;
+        }
+        .car-actions { display: flex; gap: 6px; }
+        .car-actions button { width: auto; height: 30px; padding: 0 8px; font-size: 12px; }
+        @media (max-width: 900px) {
+            header { height: auto; min-height: 64px; align-items: flex-start; flex-direction: column; gap: 8px; padding: 14px 16px; }
+            .layout { grid-template-columns: 1fr; height: auto; }
+            #map { height: 60vh; }
+            aside { border-left: 0; border-top: 1px solid #dde6ef; }
+        }
+    </style>
+    <script>
+        window.mapApiStatus = { loaded: false, failed: false };
+        window.onBMapCallback = function () { window.mapApiStatus.loaded = true; };
+    </script>
+</head>
+<body>
+<header>
+    <h1>实时车流监测地图</h1>
+    <div class="status"><span id="apiDot" class="dot"></span><span id="apiStatus">正在加载百度地图</span></div>
+</header>
+
+<main class="layout">
+    <div id="map"></div>
+    <aside>
+        <div class="summary">
+            <div class="metric"><span>车辆</span><strong id="totalCars">0</strong></div>
+            <div class="metric"><span>均速</span><strong id="avgSpeed">0</strong></div>
+            <div class="metric"><span>超速</span><strong id="overSpeed">0</strong></div>
+        </div>
+
+        <div class="control">
+            <label for="searchBox">车牌搜索</label>
+            <input id="searchBox" type="search" placeholder="输入车牌号">
+        </div>
+
+        <div class="row">
+            <div class="control">
+                <label for="typeSelector">车辆类型</label>
+                <select id="typeSelector">
+                    <option value="all">全部</option>
+                    <option value="car">🚗 小汽车</option>
+                    <option value="taxi">🚕 出租车</option>
+                    <option value="truck">🚚 货车</option>
+                    <option value="ambulance">🚑 救护车</option>
+                </select>
+            </div>
+            <div class="control">
+                <label for="speedSelector">超速阈值</label>
+                <select id="speedSelector">
+                    <option value="">不限</option>
+                    <option value="40">40 km/h</option>
+                    <option value="60">60 km/h</option>
+                    <option value="80">80 km/h</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="row">
+            <button id="refreshBtn">刷新</button>
+            <button id="showAllBtn" class="secondary">显示全部</button>
+        </div>
+
+        <div class="row">
+            <button id="startFenceBtn" class="secondary">绘制报警区</button>
+            <button id="deleteFenceBtn" class="secondary">删除报警区</button>
+        </div>
+
+        <div id="message" class="hint"></div>
+        <div id="carList"></div>
+    </aside>
+</main>
+
+<script>
+    const DATA_BASE_URL = window.location.origin;
+    const REFRESH_MS = 2000;
+    const BAIDU_MAP_AK = "EeIVrtvvxDzUptvoXCB2O6vnver1URDy";
+    const typeEmoji = { car: "🚗", taxi: "🚕", truck: "🚚", ambulance: "🚑" };
+    const typeName = { car: "小汽车", taxi: "出租车", truck: "货车", ambulance: "救护车" };
+
+    let map = null;
+    let overlays = [];
+    let cars = [];
+    let selectedType = "all";
+    let speedLimit = "";
+    let selectedCarId = "";
+    let drawingFence = false;
+    let fencePoints = [];
+    let fencePolygon = null;
+    let refreshTimer = null;
+
+    loadBaiduMapScript();
+    waitForBaiduMap();
+
+    function loadBaiduMapScript() {
+        const script = document.createElement("script");
+        script.src = `https://api.map.baidu.com/api?v=3.0&ak=${BAIDU_MAP_AK}&callback=onBMapCallback`;
+        script.onerror = () => { window.mapApiStatus.failed = true; };
+        document.body.appendChild(script);
+    }
+
+    function waitForBaiduMap() {
+        const started = Date.now();
+        const timer = setInterval(() => {
+            if (window.BMap && typeof window.BMap.Map === "function") {
+                clearInterval(timer);
+                initBaiduMap();
+                loadData();
+                refreshTimer = setInterval(loadData, REFRESH_MS);
+                return;
+            }
+            if (window.mapApiStatus.failed || Date.now() - started > 10000) {
+                clearInterval(timer);
+                setApiStatus("error", "百度地图 API 加载失败");
+                showMessage("百度地图 API 没有加载成功。请检查网络或百度地图 AK。");
+            }
+        }, 200);
+    }
+
+    function initBaiduMap() {
+        try {
+            map = new BMap.Map("map", { enableMapClick: false });
+            map.centerAndZoom(new BMap.Point(116.404, 39.915), 12);
+            map.enableScrollWheelZoom(true);
+            map.addControl(new BMap.NavigationControl({ anchor: BMAP_ANCHOR_TOP_LEFT, type: BMAP_NAVIGATION_CONTROL_LARGE }));
+            map.addControl(new BMap.ScaleControl({ anchor: BMAP_ANCHOR_BOTTOM_LEFT }));
+            map.setMapType(BMAP_NORMAL_MAP);
+            map.addEventListener("click", (event) => {
+                if (!drawingFence) return;
+                fencePoints.push(event.point);
+                drawFence();
+            });
+            setApiStatus("ok", "百度地图 API 可用");
+            setTimeout(() => map.centerAndZoom(new BMap.Point(116.404, 39.915), 12), 300);
+        } catch (error) {
+            setApiStatus("error", "百度地图初始化失败");
+            showMessage(`百度地图初始化失败：${error.message}`);
+        }
+    }
+
+    function setApiStatus(status, text) {
+        document.getElementById("apiDot").className = "dot " + status;
+        document.getElementById("apiStatus").textContent = text;
+    }
+
+    async function loadData() {
+        if (!map || selectedCarId) return;
+        try {
+            const response = await fetch(`${DATA_BASE_URL}/getPoints`, { cache: "no-store" });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const data = await response.json();
+            if (!Array.isArray(data)) throw new Error(data.error || "返回数据不是数组");
+            cars = data;
+            renderData();
+        } catch (error) {
+            showMessage(`地图数据服务不可用：${error.message}`);
+        }
+    }
+
+    async function loadCarHistory(carId, drawTrajectory) {
+        selectedCarId = carId;
+        try {
+            const response = await fetch(`${DATA_BASE_URL}/getCarPoints?carId=${encodeURIComponent(carId)}&limit=600`, { cache: "no-store" });
+            const history = await response.json();
+            if (!Array.isArray(history) || history.length === 0) {
+                showMessage("没有找到该车辆的轨迹数据。");
+                return;
+            }
+            clearVehicleOverlays();
+            if (drawTrajectory) drawTrajectoryLine(history);
+            const latest = history[history.length - 1];
+            addEmojiMarker(latest, true);
+            map.panTo(new BMap.Point(Number(latest.lng), Number(latest.lat)));
+            renderMetrics([latest]);
+            renderCarList([latest]);
+            hideMessage();
+        } catch (error) {
+            showMessage(`轨迹加载失败：${error.message}`);
+        }
+    }
+
+    function renderData() {
+        const query = document.getElementById("searchBox").value.trim().toLowerCase();
+        const filtered = cars.filter((car) => {
+            const typeOk = selectedType === "all" || car.type === selectedType;
+            const speedOk = !speedLimit || Number(car.speed) > Number(speedLimit);
+            const searchOk = !query || String(car.carId).toLowerCase().includes(query);
+            return typeOk && speedOk && searchOk;
+        });
+
+        clearVehicleOverlays();
+        filtered.forEach((car) => addEmojiMarker(car, false));
+        fitMapToCars(filtered);
+        renderMetrics(filtered);
+        renderCarList(filtered);
+        const hasFenceAlarm = checkFenceAlarm(filtered);
+
+        if (filtered.length === 0) {
+            showMessage(cars.length === 0 ? "暂未获取到车辆数据，请确认数据生成服务正在运行。" : "当前筛选条件下没有车辆。");
+        } else if (!hasFenceAlarm) {
+            hideMessage();
+        }
+    }
+
+    function addEmojiMarker(car, openInfo) {
+        const point = new BMap.Point(Number(car.lng), Number(car.lat));
+        const emoji = typeEmoji[car.type] || "🚗";
+        const label = new BMap.Label(`<div class="emoji-marker ${Number(car.speed) > 80 ? "overspeed" : ""}">${emoji}</div>`, {
+            position: point,
+            offset: new BMap.Size(0, 0)
+        });
+        label.setStyle({
+            border: "0",
+            padding: "0",
+            backgroundColor: "transparent"
+        });
+        label.addEventListener("click", () => openInfoWindow(car, point));
+        map.addOverlay(label);
+        overlays.push(label);
+        if (openInfo) openInfoWindow(car, point);
+    }
+
+    function fitMapToCars(data) {
+        const points = data
+            .map((car) => new BMap.Point(Number(car.lng), Number(car.lat)))
+            .filter((point) => Number.isFinite(point.lng) && Number.isFinite(point.lat));
+        if (points.length === 0) return;
+        if (points.length === 1) {
+            map.panTo(points[0]);
+            return;
+        }
+        map.setViewport(points, { margins: [60, 60, 60, 60] });
+    }
+
+    function openInfoWindow(car, point) {
+        const html = `<div style="line-height:1.8;color:#223247;min-width:180px">
+            <strong>${typeEmoji[car.type] || "🚗"} ${escapeHtml(car.carId)}</strong><br>
+            类型：${typeName[car.type] || car.type}<br>
+            速度：${Number(car.speed).toFixed(1)} km/h<br>
+            时间：${escapeHtml(car.timestamp)}
+        </div>`;
+        map.openInfoWindow(new BMap.InfoWindow(html), point);
+    }
+
+    function drawTrajectoryLine(history) {
+        const points = history.map((p) => new BMap.Point(Number(p.lng), Number(p.lat)));
+        for (let i = 1; i < points.length; i++) {
+            const speed = Number(history[i].speed);
+            const color = speed >= 80 ? "#e74c3c" : speed >= 60 ? "#f39c12" : "#1abc9c";
+            const line = new BMap.Polyline([points[i - 1], points[i]], {
+                strokeColor: color,
+                strokeWeight: 5,
+                strokeOpacity: 0.85
+            });
+            map.addOverlay(line);
+            overlays.push(line);
+        }
+    }
+
+    function clearVehicleOverlays() {
+        overlays.forEach((overlay) => map.removeOverlay(overlay));
+        overlays = [];
+        drawFence();
+    }
+
+    function drawFence() {
+        if (!map) return;
+        if (fencePolygon) {
+            map.removeOverlay(fencePolygon);
+            fencePolygon = null;
+        }
+        if (fencePoints.length < 2) return;
+        fencePolygon = new BMap.Polygon(fencePoints, {
+            strokeColor: "#eb3b5a",
+            strokeWeight: 2,
+            strokeOpacity: 0.9,
+            fillColor: "#eb3b5a",
+            fillOpacity: 0.14
+        });
+        map.addOverlay(fencePolygon);
+    }
+
+    function renderMetrics(data) {
+        const speeds = data.map((car) => Number(car.speed)).filter(Number.isFinite);
+        const avg = speeds.length ? speeds.reduce((sum, speed) => sum + speed, 0) / speeds.length : 0;
+        document.getElementById("totalCars").textContent = String(data.length);
+        document.getElementById("avgSpeed").textContent = avg.toFixed(1);
+        document.getElementById("overSpeed").textContent = String(speeds.filter((speed) => speed > 80).length);
+    }
+
+    function renderCarList(data) {
+        const list = document.getElementById("carList");
+        list.innerHTML = "";
+        data.slice(0, 80).forEach((car) => {
+            const item = document.createElement("div");
+            item.className = "car-item";
+            const title = document.createElement("span");
+            title.textContent = `${typeEmoji[car.type] || "🚗"} ${car.carId} · ${typeName[car.type] || car.type} · ${Number(car.speed).toFixed(1)}km/h`;
+            const actions = document.createElement("div");
+            actions.className = "car-actions";
+            const locate = document.createElement("button");
+            locate.textContent = "定位";
+            locate.onclick = () => loadCarHistory(car.carId, false);
+            const track = document.createElement("button");
+            track.textContent = "轨迹";
+            track.onclick = () => loadCarHistory(car.carId, true);
+            actions.append(locate, track);
+            item.append(title, actions);
+            list.appendChild(item);
+        });
+    }
+
+    function checkFenceAlarm(data) {
+        if (!fencePolygon || fencePoints.length < 3) return false;
+        const alarmCars = data.filter((car) => isPointInPolygon(new BMap.Point(Number(car.lng), Number(car.lat)), fencePoints));
+        if (alarmCars.length > 0) {
+            showMessage(`报警区内车辆：${alarmCars.map((car) => car.carId).join("、")}`);
+            return true;
+        }
+        return false;
+    }
+
+    function isPointInPolygon(point, polygonPoints) {
+        let inside = false;
+        for (let i = 0, j = polygonPoints.length - 1; i < polygonPoints.length; j = i++) {
+            const xi = polygonPoints[i].lng, yi = polygonPoints[i].lat;
+            const xj = polygonPoints[j].lng, yj = polygonPoints[j].lat;
+            const intersect = ((yi > point.lat) !== (yj > point.lat)) &&
+                    (point.lng < (xj - xi) * (point.lat - yi) / (yj - yi) + xi);
+            if (intersect) inside = !inside;
+        }
+        return inside;
+    }
+
+    function showMessage(text) {
+        const el = document.getElementById("message");
+        el.style.display = "block";
+        el.textContent = text;
+    }
+
+    function hideMessage() {
+        document.getElementById("message").style.display = "none";
+    }
+
+    function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+        })[char]);
+    }
+
+    document.getElementById("typeSelector").addEventListener("change", (e) => {
+        selectedType = e.target.value;
+        selectedCarId = "";
+        renderData();
+    });
+    document.getElementById("speedSelector").addEventListener("change", (e) => {
+        speedLimit = e.target.value;
+        selectedCarId = "";
+        renderData();
+    });
+    document.getElementById("searchBox").addEventListener("input", () => {
+        selectedCarId = "";
+        renderData();
+    });
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+        selectedCarId = "";
+        loadData();
+    });
+    document.getElementById("showAllBtn").addEventListener("click", () => {
+        selectedCarId = "";
+        selectedType = "all";
+        speedLimit = "";
+        document.getElementById("searchBox").value = "";
+        document.getElementById("typeSelector").value = "all";
+        document.getElementById("speedSelector").value = "";
+        loadData();
+    });
+    document.getElementById("startFenceBtn").addEventListener("click", () => {
+        drawingFence = true;
+        fencePoints = [];
+        showMessage("请在百度地图上依次点击至少 3 个点，按 Enter 完成报警区绘制。");
+        drawFence();
+    });
+    document.getElementById("deleteFenceBtn").addEventListener("click", () => {
+        drawingFence = false;
+        fencePoints = [];
+        if (fencePolygon) {
+            map.removeOverlay(fencePolygon);
+            fencePolygon = null;
+        }
+        hideMessage();
+    });
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && drawingFence) {
+            drawingFence = false;
+            if (fencePoints.length < 3) {
+                fencePoints = [];
+                drawFence();
+                showMessage("报警区至少需要 3 个点。");
+            } else {
+                drawFence();
+                showMessage("报警区已设置。");
+                renderData();
+            }
+        }
+    });
+</script>
+</body>
+</html>
